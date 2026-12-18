@@ -253,6 +253,21 @@
     .code-item b { color: var(--yellow); font-size: 1.15rem; letter-spacing: 0.1em; margin-right: 6px; }
     .link-btn { background: none; box-shadow: none; color: var(--muted); text-decoration: underline; padding: 0; font-weight: 700; }
 
+    /* ---------- Modale di conferma ---------- */
+    .confirm { width: min(440px, 100%); padding: 22px 24px 20px; text-align: center; animation: pop 0.35s cubic-bezier(.2,1.4,.4,1); }
+    .confirm h2 { margin: 0 0 6px; font-size: 1.5rem; line-height: 1.2; }
+    .confirm p { margin: 0 0 18px; color: var(--muted); font-size: 1.05rem; line-height: 1.35; }
+    .confirm-ball {
+      width: 92px; height: 92px; margin: 0 auto 12px; border-radius: 50%; display: grid; place-items: center;
+      background: radial-gradient(circle at 32% 26%, rgba(255,255,255,0.75), transparent 30%), var(--c);
+      box-shadow: inset -6px -8px 14px rgba(0,0,0,0.25);
+    }
+    .confirm-ball span { width: 62%; height: 62%; border-radius: 50%; background: #fff; color: #1b1650; display: grid; place-items: center; font-weight: 800; font-size: 1.9rem; }
+    .confirm-ball.removing span { text-decoration: line-through; text-decoration-thickness: 3px; color: #8a86b8; }
+    .confirm-icon { font-size: 2.8rem; line-height: 1; margin-bottom: 8px; }
+    .confirm-actions { display: flex; gap: 10px; justify-content: center; }
+    .confirm-actions button { min-width: 130px; padding: 10px 18px; font-size: 1.05rem; }
+
     @media (max-width: 900px), (max-height: 500px) {
       body { overflow: auto; }
       .app { height: auto; grid-template-columns: 1fr; }
@@ -381,6 +396,20 @@
         </template>
       </div>
     </section>
+
+    <!-- Conferma -->
+    <div v-if="dialog" class="modal-bg" @click.self="closeDialog(false)">
+      <div class="modal confirm" role="alertdialog" aria-modal="true">
+        <div v-if="dialog.number" class="confirm-ball" :class="{ removing: dialog.removing }" :style="{ '--c': colorOf(dialog.number) }"><span>{{ dialog.number }}</span></div>
+        <div v-else class="confirm-icon">{{ dialog.icon }}</div>
+        <h2>{{ dialog.title }}</h2>
+        <p>{{ dialog.text }}</p>
+        <div class="confirm-actions">
+          <button class="ghost" @click="closeDialog(false)">Annulla</button>
+          <button ref="dialogOk" :class="{ danger: dialog.danger }" @click="closeDialog(true)">{{ dialog.okLabel }}</button>
+        </div>
+      </div>
+    </div>
 
     <!-- Elenco codici -->
     <div v-if="showCodes" class="modal-bg" @click.self="showCodes = false">
@@ -511,6 +540,7 @@
           verifiedCard: null,
           verifyError: '',
           showCodes: false,
+          dialog: null,
           codesGroup: 1,
           prizeList: ['Ambo', 'Terno', 'Quaterna', 'Cinquina', 'Tombola'],
           prizes: { Ambo: false, Terno: false, Quaterna: false, Cinquina: false, Tombola: false }
@@ -623,9 +653,31 @@
         },
         toggleManual(n) {
           if (this.isDrawing) return;
-          const idx = this.drawn.indexOf(n);
-          if (idx >= 0) { this.drawn.splice(idx, 1); Sound.blip(false); }
-          else { this.drawn.push(n); Sound.blip(true); }
+          const removing = this.drawn.includes(n);
+          this.askConfirm({
+            number: n,
+            removing,
+            title: removing ? `Togliere il ${n} dal tabellone?` : `Segnare il ${n} a mano?`,
+            text: removing
+              ? 'Usalo solo per correggere un errore: il numero tornerà tra quelli da estrarre.'
+              : 'Il numero verrà segnato come uscito, senza estrazione.',
+            okLabel: removing ? 'Sì, togli' : 'Sì, segna',
+            danger: removing,
+            action: () => {
+              const idx = this.drawn.indexOf(n);
+              if (idx >= 0) { this.drawn.splice(idx, 1); Sound.blip(false); }
+              else { this.drawn.push(n); Sound.blip(true); }
+            }
+          });
+        },
+        askConfirm(opts) {
+          this.dialog = opts;
+          this.$nextTick(() => this.$refs.dialogOk?.focus());
+        },
+        closeDialog(ok) {
+          const d = this.dialog;
+          this.dialog = null;
+          if (ok && d && d.action) d.action();
         },
         togglePrize(p) {
           this.prizes[p] = !this.prizes[p];
@@ -666,16 +718,31 @@
         },
 
         resetGame() {
-          if (!confirm('Azzerare il tabellone per una nuova partita?')) return;
-          this.drawn = [];
-          this.prizes = { Ambo: false, Terno: false, Quaterna: false, Cinquina: false, Tombola: false };
-          this.clearVerify(false);
+          this.askConfirm({
+            icon: '🔄',
+            title: 'Iniziare una nuova partita?',
+            text: `Il tabellone verrà azzerato: si perderanno ${this.drawn.length === 1 ? 'il numero uscito' : `i ${this.drawn.length} numeri usciti`} e i premi assegnati.`,
+            okLabel: 'Sì, nuova partita',
+            danger: true,
+            action: () => {
+              this.drawn = [];
+              this.prizes = { Ambo: false, Terno: false, Quaterna: false, Cinquina: false, Tombola: false };
+              this.clearVerify(false);
+              Sound.blip(false);
+            }
+          });
         },
         toggleFullscreen() {
           if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
           else document.exitFullscreen?.().catch(() => {});
         },
         onKeydown(e) {
+          if (this.dialog) {
+            if (e.key === 'Escape') { e.preventDefault(); this.closeDialog(false); }
+            else if (e.code === 'Space') e.preventDefault();   // niente estrazioni con la modale aperta
+            return;
+          }
+          if (e.key === 'Escape' && this.showCodes) { this.showCodes = false; return; }
           if (e.code !== 'Space') return;
           const tag = e.target.tagName;
           if (tag === 'INPUT' || tag === 'TEXTAREA' || this.showCodes) return;
